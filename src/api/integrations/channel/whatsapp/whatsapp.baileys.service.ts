@@ -70,7 +70,13 @@ import {
   QrCode,
   S3,
 } from '@config/env.config';
-import { BadRequestException, InternalServerErrorException, NotFoundException } from '@exceptions';
+import {
+  BadRequestException,
+  InternalServerErrorException,
+  NotFoundException,
+  StatusBatchError,
+  StatusSendSummary,
+} from '@exceptions';
 import { Boom } from '@hapi/boom';
 import { createId as cuid } from '@paralleldrive/cuid2';
 import { Instance } from '@prisma/client';
@@ -1754,6 +1760,9 @@ export class BaileysStartupService extends ChannelStartupService {
         jidList.slice(i * batchSize, i * batchSize + batchSize),
       );
 
+      const total = jidList.length;
+      const reasonOf = (error: any) => String(error?.message ?? error ?? 'unknown');
+
       let msgId: string | null = null;
 
       let firstMessage: WAMessage;
@@ -1761,23 +1770,37 @@ export class BaileysStartupService extends ChannelStartupService {
       const firstBatch = batches.shift();
 
       if (firstBatch) {
-        firstMessage = await this.client.sendMessage(
-          sender,
-          message['status'].content as unknown as AnyMessageContent,
-          {
-            backgroundColor: message['status'].option.backgroundColor,
-            font: message['status'].option.font,
-            statusJidList: firstBatch,
-            broadcast: true,
-          } as unknown as MiscMessageGenerationOptions,
-        );
+        try {
+          firstMessage = await this.client.sendMessage(
+            sender,
+            message['status'].content as unknown as AnyMessageContent,
+            {
+              backgroundColor: message['status'].option.backgroundColor,
+              font: message['status'].option.font,
+              statusJidList: firstBatch,
+              broadcast: true,
+            } as unknown as MiscMessageGenerationOptions,
+          );
+        } catch (error) {
+          // The first batch publishes the status; if it fails nobody received it.
+          this.logger.error(['Status first batch failed', reasonOf(error)]);
+          throw new StatusBatchError({
+            total,
+            sent: 0,
+            failed: total,
+            failedJids: jidList,
+            reasons: [reasonOf(error)],
+          });
+        }
 
         msgId = firstMessage.key.id;
+      } else {
+        throw new BadRequestException('statusJidList is empty');
       }
 
-      if (batches.length === 0) return firstMessage;
-
-      await Promise.allSettled(
+      // Wait for every batch and report any failure, so callers never get a false
+      // "sent" when part of the recipients did not receive the status.
+      const results = await Promise.allSettled(
         batches.map(async (batch) => {
           const messageSent = await this.client.sendMessage(
             sender,
@@ -1794,6 +1817,27 @@ export class BaileysStartupService extends ChannelStartupService {
           return messageSent;
         }),
       );
+
+      const failed = results
+        .map((result, i) => ({ result, batch: batches[i] }))
+        .filter(({ result }) => result.status === 'rejected');
+
+      const failedJids = failed.flatMap(({ batch }) => batch);
+      const summary: StatusSendSummary = {
+        total,
+        sent: total - failedJids.length,
+        failed: failedJids.length,
+        failedJids,
+        reasons: [...new Set(failed.map(({ result }) => reasonOf((result as PromiseRejectedResult).reason)))],
+      };
+
+      if (failed.length) {
+        this.logger.error(['Status batches failed', summary]);
+        throw new StatusBatchError(summary);
+      }
+
+      // Picked up by sendMessageWithTyping and returned to the caller (not stored in DB).
+      firstMessage['statusSummary'] = summary;
 
       return firstMessage;
     }
@@ -2004,9 +2048,14 @@ export class BaileysStartupService extends ChannelStartupService {
 
       this.sendDataWebhook(Events.SEND_MESSAGE, messageRaw);
 
+      if (messageSent?.['statusSummary']) {
+        messageRaw['statusSummary'] = messageSent['statusSummary'];
+      }
+
       return messageRaw;
     } catch (error) {
       this.logger.error(error);
+      if (error instanceof StatusBatchError) throw error;
       throw new BadRequestException(error.toString());
     }
   }
@@ -2148,21 +2197,23 @@ export class BaileysStartupService extends ChannelStartupService {
       status.statusJidList = contacts.filter((contact) => contact.pushName).map((contact) => contact.remoteJid);
     }
 
-    if (this.instance.wuid) {
-      const selfJid = this.instance.wuid.split(':')[0] + '@s.whatsapp.net';
-      if (!status.statusJidList.includes(selfJid)) {
-        status.statusJidList.push(selfJid);
-      }
-    }
-
-
     if (!status.statusJidList?.length && !status.allContacts) {
       throw new BadRequestException('StatusJidList is required');
     }
 
-    if (!status.statusJidList) {
-      status.statusJidList = [];
+    // Normalize to full JIDs (keeps @lid as is), drop groups/broadcasts and duplicates.
+    const jids = (status.statusJidList ?? [])
+      .map((jid) => createJid(String(jid)))
+      .filter((jid) => !isJidGroup(jid) && !jid.includes('@broadcast'));
+
+    // Own number goes FIRST so it lands in the first batch, the one whose result decides
+    // whether the status was published at all (and so the sender can see their own status).
+    if (this.instance.wuid) {
+      const selfJid = this.instance.wuid.split(':')[0].split('@')[0] + '@s.whatsapp.net';
+      jids.unshift(selfJid);
     }
+
+    status.statusJidList = [...new Set(jids)];
 
     if (status.type === 'text') {
       if (!status.backgroundColor) {
