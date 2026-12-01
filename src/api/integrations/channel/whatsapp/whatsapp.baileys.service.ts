@@ -444,6 +444,25 @@ export class BaileysStartupService extends ChannelStartupService {
     }
   }
 
+  private async fetchWaWebVersion(): Promise<[number, number, number] | null> {
+    try {
+      const { data } = await axios.get<string>('https://web.whatsapp.com/sw.js', {
+        timeout: 10000,
+        responseType: 'text',
+        headers: {
+          'sec-fetch-site': 'none',
+          'user-agent':
+            'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+        },
+      });
+      const match = String(data).match(/\\?"client_revision\\?":\s*(\d+)/);
+      return match?.[1] ? [2, 3000, Number(match[1])] : null;
+    } catch (error) {
+      this.logger.warn(`Could not fetch WA Web version: ${error?.message}`);
+      return null;
+    }
+  }
+
   private async createClient(number?: string): Promise<WASocket> {
     this.instance.authState = await this.defineAuthState();
 
@@ -469,9 +488,17 @@ export class BaileysStartupService extends ChannelStartupService {
       version = session.VERSION.split('.');
       log = `Baileys version env: ${version}`;
     } else {
-      const baileysVersion = await fetchLatestBaileysVersion();
-      version = baileysVersion.version;
-      log = `Baileys version: ${version}`;
+      // The version published in the Baileys repo goes stale and WhatsApp rejects new
+      // pairings with "405 Connection Failure" (no QR). Prefer the live WA Web revision.
+      const waWebVersion = await this.fetchWaWebVersion();
+      if (waWebVersion) {
+        version = waWebVersion;
+        log = `WA Web version: ${version}`;
+      } else {
+        const baileysVersion = await fetchLatestBaileysVersion();
+        version = baileysVersion.version;
+        log = `Baileys version (fallback): ${version}`;
+      }
     }
 
     this.logger.info(log);
