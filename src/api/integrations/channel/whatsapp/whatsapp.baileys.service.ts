@@ -1192,7 +1192,7 @@ export class BaileysStartupService extends ChannelStartupService {
               });
 
             continue;
-          } else if (update.status !== undefined && status[update.status] !== findMessage.status) {
+          } else if (update.status !== undefined && this.isStatusUpgrade(findMessage.status, update.status)) {
             if (!key.fromMe && key.remoteJid) {
               readChatToUpdate[key.remoteJid] = true;
 
@@ -1589,6 +1589,19 @@ export class BaileysStartupService extends ChannelStartupService {
     } catch (error) {
       return error;
     }
+  }
+
+  // WhatsApp acks can arrive out of order (e.g. DELIVERY_ACK before SERVER_ACK).
+  // Only move a message's status forward so a late ack never downgrades it.
+  // ERROR is accepted only while the message has not been delivered yet.
+  private isStatusUpgrade(current: string | null, next: number): boolean {
+    const nextStatus = status[next];
+    if (!nextStatus || nextStatus === current) return false;
+
+    const currentRank = Number(Object.keys(status).find((k) => status[k] === current) ?? -1);
+    if (nextStatus === 'ERROR') return currentRank < 3;
+
+    return next > currentRank;
   }
 
   private async sendMessage(
