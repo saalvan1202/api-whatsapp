@@ -15,7 +15,6 @@ import {
   SendTextDto,
 } from '@api/dto/sendMessage.dto';
 import { sendMessageController } from '@api/server.module';
-import { StatusBatchError } from '@exceptions';
 import {
   audioMessageSchema,
   buttonsMessageSchema,
@@ -71,9 +70,7 @@ export class MessageRouter extends RouterBroker {
           ClassRef: SendMediaDto,
           execute: (instance) => sendMessageController.sendMedia(instance, bodyData, req.file as any),
         });
-        if (response.status == 'PENDING') {
-          return res.status(HttpStatus.CREATED).json({ status: 200, mensaje: 'Enviado Correctamente', success: true });
-        }
+
         return res.status(HttpStatus.CREATED).json(response);
       })
       .post(this.routerPath('sendPtv'), ...guards, upload.single('file'), async (req, res) => {
@@ -104,50 +101,14 @@ export class MessageRouter extends RouterBroker {
       .post(this.routerPath('sendStatus'), ...guards, upload.single('file'), async (req, res) => {
         const bodyData = req.body;
 
-        // Always answer with the same shape so the frontend can update its state:
-        // { status, success, mensaje, total, enviados, fallidos, numerosFallidos, motivos, data }
-        try {
-          const response = await this.dataValidate<SendStatusDto>({
-            request: req,
-            schema: statusMessageSchema,
-            ClassRef: SendStatusDto,
-            execute: (instance) => sendMessageController.sendStatus(instance, bodyData, req.file as any),
-          });
+        const response = await this.dataValidate<SendStatusDto>({
+          request: req,
+          schema: statusMessageSchema,
+          ClassRef: SendStatusDto,
+          execute: (instance) => sendMessageController.sendStatus(instance, bodyData, req.file as any),
+        });
 
-          const summary = response?.statusSummary;
-          delete response?.statusSummary;
-
-          return res.status(HttpStatus.CREATED).json({
-            status: HttpStatus.CREATED,
-            success: true,
-            mensaje: 'Estado publicado correctamente',
-            total: summary?.total ?? null,
-            enviados: summary?.sent ?? null,
-            fallidos: 0,
-            numerosFallidos: [],
-            motivos: [],
-            data: response,
-          });
-        } catch (error) {
-          if (!(error instanceof StatusBatchError)) throw error;
-
-          const { summary } = error;
-          const partial = summary.sent > 0;
-
-          return res.status(partial ? 207 : HttpStatus.BAD_REQUEST).json({
-            status: partial ? 207 : HttpStatus.BAD_REQUEST,
-            success: false,
-            mensaje: partial
-              ? `Estado enviado parcialmente: ${summary.sent} de ${summary.total} contactos`
-              : 'No se pudo publicar el estado',
-            total: summary.total,
-            enviados: summary.sent,
-            fallidos: summary.failed,
-            numerosFallidos: summary.failedJids,
-            motivos: summary.reasons,
-            data: null,
-          });
-        }
+        return res.status(HttpStatus.CREATED).json(response);
       })
       .post(this.routerPath('sendSticker'), ...guards, upload.single('file'), async (req, res) => {
         const bodyData = req.body;

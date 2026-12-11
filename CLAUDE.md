@@ -2,57 +2,82 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-## Project
+## Project Overview
 
-Evolution API Lite (v2.x): a REST API for WhatsApp connectivity, a stripped-down fork of Evolution API. It keeps only connectivity (Baileys / WhatsApp Web, Meta Cloud API, and a generic "Evolution" channel) plus event delivery. It leaves out the chatbot integrations (Typebot, Chatwoot, OpenAI…) and audio conversion. TypeScript + Express + Prisma.
+Evolution API (v2.3.8) is a multi-tenant REST API for WhatsApp built with Node.js 20+, TypeScript, Express and Prisma. One server hosts many WhatsApp "instances", each backed by one of three channel providers (Baileys/WhatsApp Web, Meta Business API, or the custom "Evolution" channel), with pluggable chatbot, event and storage integrations.
+
+**Always respond to the user in Spanish.** (The upstream `.cursor/rules` and `AGENTS.md` ask for PT-BR; this user prefers Spanish.)
 
 ## Commands
 
 ```bash
-npm run dev:server      # dev server with respawn (ts-node-dev + tsconfig-paths)
-npm run start           # run once from source
-npm run build           # tsc --noEmit (type check) then tsup -> dist/
-npm run start:prod      # node dist/main
-npm run lint            # eslint --fix on src
-npm run lint:check      # what CI runs (with db:generate + build)
+npm run dev:server   # tsx watch ./src/main.ts (hot reload)
+npm start            # tsx ./src/main.ts
+npm run build        # tsc --noEmit && tsup  -> dist/
+npm run start:prod   # node dist/main
 
-npm run db:generate     # prisma generate for the active provider
-npm run db:deploy       # apply migrations (use db:deploy:win on Windows)
-npm run db:migrate:dev  # create a new migration (db:migrate:dev:win on Windows)
+npm run lint         # eslint --fix on src
+npm run lint:check   # eslint, no fix
+npm run commit       # commitizen (Conventional Commits enforced by commitlint + husky)
+```
+
+Database (all wrapped by `runWithProvider.js`, which reads `DATABASE_PROVIDER` from `.env`, defaulting to `postgresql`, and substitutes it into the command):
+
+```bash
+npm run db:generate          # prisma generate for prisma/<provider>-schema.prisma
+npm run db:deploy:win        # Windows; db:deploy on Unix/Mac
+npm run db:migrate:dev:win   # Windows; db:migrate:dev on Unix/Mac
 npm run db:studio
 ```
 
-- There is no test suite: `npm run test` points to `test/all.test.ts`, which does not exist. Check changes with `lint:check` and `build`.
-- `db:*` scripts go through `runWithProvider.js`, which reads `DATABASE_PROVIDER` from `.env` (`postgresql` or `mysql`, default `postgresql`) and puts it in place of the `DATABASE_PROVIDER` token. Each provider has its own schema (`prisma/<provider>-schema.prisma`) and migrations folder (`prisma/<provider>-migrations/`). `prisma/migrations/` is a temporary copy. A schema change has to be made in **both** provider schemas, with migrations for each.
-- Runtime config is all env vars (see `.env.example`), parsed in `src/config/env.config.ts` and read with `configService.get<Type>('SECTION')`.
-- Docker: the image runs `Docker/scripts/deploy_database.sh`, then `start:prod`. `docker-compose.yaml` / `Docker/*` hold the supporting services (postgres, mysql, redis, rabbitmq, minio).
+- Providers: `postgresql`, `mysql`, `psql_bouncer` (uses its own schema but reuses `postgresql-migrations`).
+- `prisma/migrations/` is a temporary copy of `prisma/<provider>-migrations/`. New migrations must end up in the provider folder; the Unix `db:migrate:dev` copies them back, the `:win` variant does **not** — copy manually. Schema changes must be made in both `postgresql-schema.prisma` and `mysql-schema.prisma` (and `psql_bouncer-schema.prisma`).
 
-## Code style
+Local infra: `docker-compose -f docker-compose.dev.yaml up -d` (Redis, Postgres, etc.).
 
-Prettier: single quotes, semicolons, trailing commas, 120 columns. ESLint enforces `simple-import-sort` and `no-unused-vars`. Use the path aliases from `tsconfig.json` (`@api/*`, `@config/*`, `@utils/*`, `@validate/*`, `@cache/*`, `@exceptions`) instead of long relative imports. TS runs with `strict: false`.
+Tests: there is no test suite. `npm test` points to `./test/all.test.ts`, which does not exist in this checkout. Validate changes with `npm run build` (type check) plus manual testing against a running server.
 
 ## Architecture
 
-**Bootstrap** (`src/main.ts`): Sentry instrumentation is imported first, then Prisma connects, the Express middleware and the root router (`src/api/routes/index.router.ts`) are registered, the global error handler returns `{status, error, response:{message}}` (and can POST errors to `WEBHOOK_EVENTS_ERRORS_WEBHOOK`), `eventManager.init(server)` runs, and `waMonitor.loadInstance()` reconnects the stored instances.
+### Composition root
+`src/api/server.module.ts` is a hand-written DI container: it instantiates every singleton (`prismaRepository`, `cache`, `waMonitor`, all services/controllers, `eventManager`, chatbot controllers) and exports them. Routers and services import these singletons directly from `@api/server.module`. A new controller/service must be wired here.
 
-**Manual DI** (`src/api/server.module.ts`): every service and controller is a module-level singleton created here (`waMonitor`, `prismaRepository`, `cache`, `baileysCache`, the controllers, `eventManager`). Routers and guards import these singletons directly. There is no DI framework.
+`src/main.ts` boots Express, mounts `src/api/routes/index.router.ts` at `/`, and starts HTTP/HTTPS.
 
-**Request flow**: router → guards → `RouterBroker.dataValidate` → controller → per-instance channel service.
-- Routers extend `RouterBroker` (`src/api/abstract/abstract.router.ts`). `routerPath('sendText')` produces `/sendText/:instanceName`. `dataValidate` merges params, query and body into an `InstanceDto` plus a DTO instance, checks it against a JSON Schema from `src/validate/*.schema.ts` (re-exported by `validate.schema.ts`), then calls `execute`.
-- Guards (`src/api/guards`): `instanceExistsGuard`, `instanceLoggedGuard`, then `authGuard.apikey`. The `apikey` header must match either the global `AUTHENTICATION_API_KEY` or that instance's token in the DB.
-- Controllers are thin. They look up `waMonitor.waInstances[instanceName]` and call methods on that channel service.
+### Request flow
+`routes/*.router.ts` (extend `RouterBroker` in `src/api/abstract/abstract.router.ts`) → `dataValidate({ request, schema, ClassRef, execute })` → controller → service.
+- `dataValidate` merges `req.params` (`:instanceName`) and query into an `InstanceDto`, copies the body into a new DTO instance, validates it with a JSONSchema7 schema from `src/validate/`, and throws `BadRequestException` with the schema `description` on failure.
+- Guards in `src/api/guards/` (`authGuard` = `apikey` header, global or per-instance token; `instanceExistsGuard`/`instanceLoggedGuard`) are applied in `index.router.ts`.
+- DTOs are plain classes (no class-validator); validation is JSONSchema7 only.
 
-**Instances and channels**: `WAMonitoringService` (`src/api/services/monitor.service.ts`) holds the in-memory map `waInstances` of instance name → channel service. It loads instances at startup from Redis, the DB, or the session provider, and handles cleanup/removal. `ChannelController.init` (`src/api/integrations/channel/channel.controller.ts`) picks the implementation by `integration`:
-- `WHATSAPP-BAILEYS` → `BaileysStartupService` (`integrations/channel/whatsapp/whatsapp.baileys.service.ts`, the largest and most important file; uses the `EvolutionAPI/Baileys` fork from GitHub)
-- `WHATSAPP-BUSINESS` → `BusinessStartupService` (Meta Cloud API; requires a token)
-- `EVOLUTION` → `EvolutionStartupService`
+### Instance lifecycle
+- `WAMonitoringService` (`src/api/services/monitor.service.ts`, exported as `waMonitor`) holds the in-memory map `waMonitor.waInstances[instanceName]`, loads instances from DB/Redis/provider files on startup, and handles cleanup/deletion. Almost every controller resolves its instance via `waMonitor.waInstances[instance.instanceName]`.
+- `ChannelController.init()` (`src/api/integrations/channel/channel.controller.ts`) picks the implementation by `instance.integration` (`Integration` enum in `src/api/types/wa.types.ts`): `BaileysStartupService`, `BusinessStartupService` (Meta), `EvolutionStartupService`.
+- All three extend `ChannelStartupService` (`src/api/services/channel.service.ts`), which holds shared state (settings, chatwoot, proxy, etc.) and `sendDataWebhook()`. Messaging endpoints (`sendText`, `fetchProfile`, …) are implemented per provider; a feature added to one usually needs a counterpart (or a `BadRequestException('Method not available…')`) in the others.
+- Baileys session auth state can live in Prisma, Redis or the "provider files" service (`src/utils/use-multi-file-auth-state-*.ts`, `src/api/provider/sessions.ts`).
 
-All three extend `ChannelStartupService` (`src/api/services/channel.service.ts`), which holds the shared logic: settings, proxy, webhook dispatch (`sendDataWebhook`), and fetching contacts, messages and chats from Prisma.
+### Outbound events
+`ChannelStartupService.sendDataWebhook()` → `eventManager.emit()` (`src/api/integrations/event/event.manager.ts`), which fans out to every transport: websocket, rabbitmq, nats, sqs, webhook, pusher, kafka. Each transport lives in `src/api/integrations/event/<name>/` and decides itself (global env config + per-instance DB config) whether to send. Adding a transport = new folder + register in `EventManager` + event router/schema.
 
-**Baileys auth state** (`defineAuthState`): the first enabled option wins. (1) The external session provider (`PROVIDER_ENABLED`, `src/api/provider/sessions.ts`). (2) Redis (`CACHE_REDIS_ENABLED` + `CACHE_REDIS_SAVE_INSTANCES`). (3) Prisma `Session` table (`DATABASE_SAVE_DATA_INSTANCE`). The implementations are in `src/utils/use-multi-file-auth-state-*.ts`.
+### Chatbots
+`ChatbotController.emit()` (`src/api/integrations/chatbot/chatbot.controller.ts`) is called by the channel services for incoming messages and forwards to each bot controller (evolutionBot, typebot, openai, dify, n8n, evoai, flowise). Those extend `BaseChatbotController` / `BaseChatbotService` (`base-chatbot.*.ts`), which implement trigger matching (`src/utils/findBotByTrigger.ts`), sessions, keyword pause/resume, debounce and settings. Each bot folder follows `controllers/ dto/ routes/ services/ validate/`. Chatwoot is a separate, larger integration (its own service, cache, and import utilities) not driven by the base classes. `OpenaiService` is injected into other bots for Whisper audio transcription.
 
-**Events**: channel services emit through `sendDataWebhook`. `EventManager` (`integrations/event/event.manager.ts`) fans each event out to webhook, websocket (socket.io), RabbitMQ, SQS and Pusher. Each one is enabled through env vars and/or per-instance config stored in the DB. Event names are in `src/config/event.config.ts` and `event.schema.ts`.
+### Config, cache, storage
+- `src/config/env.config.ts`: typed `configService.get<T>('SECTION')` over env vars (see `.env.example`).
+- `src/cache/`: `CacheEngine` selects Redis or node-cache (local); separate cache namespaces for `instance`, `baileys`, `chatwoot`.
+- `src/api/integrations/storage/s3/`: S3/MinIO media storage.
+- Path aliases (tsconfig): `@api/*`, `@cache/*`, `@config/*`, `@exceptions`, `@libs/*`, `@utils/*`, `@validate/*`.
 
-**Cache**: `CacheEngine` (`src/cache`) uses Redis or a local node-cache depending on env. There are two separate namespaces: `instance` and `baileys`.
+## Conventions
 
-**Other**: i18n strings live in `src/utils/translations/{en,es,pt-BR}.json`. S3/Minio media storage is in `integrations/storage/s3`. `src/clear-db.ts` is a standalone DB cleanup script.
+- Prettier: 2 spaces, single quotes, semicolons, trailing commas, 120 cols. Imports sorted by `simple-import-sort` (fixed by `npm run lint`).
+- File naming `feature.kind.ts` (e.g. `whatsapp.baileys.service.ts`, `sendMessage.router.ts`).
+- Throw exceptions from `@exceptions` (`BadRequestException`, `NotFoundException`, …) rather than returning error objects.
+- Keep code compatible with both PostgreSQL and MySQL (no provider-specific raw SQL without a fallback).
+- Detailed per-layer rules live in `.cursor/rules/` (`core-development.mdc`, `project-context.mdc`, `specialized-rules/*.mdc`) and `AGENTS.md`; consult the relevant one when adding a controller, service, DTO, route, validation schema or integration.
+- `patches/` is applied by `patch-package` on `postinstall` — don't remove it when touching dependencies.
+
+## Repository quirks
+
+- `evolution-api-2.3.8/` inside the repo root is a nested duplicate of the project; edit the top-level `src/`, not the copy.
+- `evolution-manager-v2/` is an (empty here) git submodule for the web manager UI; `manager/dist` is the prebuilt manager served by the API.

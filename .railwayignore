@@ -1,0 +1,12 @@
+node_modules
+dist
+.env
+*.env
+evolution-api-2.3.8
+evolution-manager-v2
+.cursor
+.vscode
+.github
+Extras
+instances
+store

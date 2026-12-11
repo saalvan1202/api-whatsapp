@@ -1,0 +1,74 @@
+# Variables para el servicio de la API en Railway (pestaña "Variables" > "Raw Editor").
+# Requiere un servicio PostgreSQL en el mismo proyecto llamado "Postgres".
+# Las variables no definidas aquí toman el valor por defecto del código (src/config/env.config.ts).
+
+# --- Servidor ---
+SERVER_TYPE=http
+SERVER_PORT=8080
+SERVER_URL=https://${{RAILWAY_PUBLIC_DOMAIN}}
+TZ=America/Lima
+LANGUAGE=es
+CORS_ORIGIN=*
+
+# --- Seguridad (OBLIGATORIO cambiar) ---
+# Genera una con: node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+AUTHENTICATION_API_KEY=CAMBIAR_POR_UNA_CLAVE_LARGA_Y_ALEATORIA
+AUTHENTICATION_EXPOSE_IN_FETCH_INSTANCES=false
+TELEMETRY_ENABLED=false
+
+# --- Base de datos ---
+DATABASE_PROVIDER=postgresql
+DATABASE_CONNECTION_URI=${{Postgres.DATABASE_URL}}
+DATABASE_CONNECTION_CLIENT_NAME=evolution_prod
+DATABASE_SAVE_DATA_INSTANCE=true
+DATABASE_SAVE_DATA_NEW_MESSAGE=false
+DATABASE_SAVE_MESSAGE_UPDATE=false
+DATABASE_SAVE_DATA_CONTACTS=false
+DATABASE_SAVE_DATA_CHATS=false
+DATABASE_SAVE_DATA_LABELS=false
+DATABASE_SAVE_DATA_HISTORIC=false
+DATABASE_SAVE_IS_ON_WHATSAPP=true
+DATABASE_SAVE_IS_ON_WHATSAPP_DAYS=7
+DATABASE_DELETE_MESSAGE=false
+
+# --- Caché (sin Redis: un servicio menos) ---
+CACHE_REDIS_ENABLED=false
+CACHE_LOCAL_ENABLED=true
+
+# --- Logs ---
+LOG_LEVEL=ERROR,WARN
+LOG_COLOR=false
+LOG_BAILEYS=error
+
+# --- Instancias ---
+DEL_INSTANCE=false
+CONFIG_SESSION_PHONE_CLIENT=Evolution API
+CONFIG_SESSION_PHONE_NAME=Chrome
+QRCODE_LIMIT=30
+
+# --- Webhooks ---
+WEBHOOK_GLOBAL_ENABLED=false
+WEBHOOK_REQUEST_TIMEOUT_MS=30000
+WEBHOOK_RETRY_MAX_ATTEMPTS=3
+
+# --- WhatsApp Cloud API (Meta) - solo si usas plantillas/botones oficiales ---
+WA_BUSINESS_TOKEN_WEBHOOK=CAMBIAR_TOKEN_DE_VERIFICACION
+WA_BUSINESS_URL=https://graph.facebook.com
+WA_BUSINESS_VERSION=v20.0
+WA_BUSINESS_LANGUAGE=es
+
+# --- Integraciones (activar solo las que uses) ---
+CHATWOOT_ENABLED=false
+TYPEBOT_ENABLED=false
+OPENAI_ENABLED=false
+DIFY_ENABLED=false
+EVOAI_ENABLED=false
+RABBITMQ_ENABLED=false
+KAFKA_ENABLED=false
+SQS_ENABLED=false
+NATS_ENABLED=false
+WEBSOCKET_ENABLED=false
+PUSHER_ENABLED=false
+N8N_ENABLED=false
+FLOWISE_ENABLED=false
+PROMETHEUS_METRICS=false
