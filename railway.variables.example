@@ -18,8 +18,10 @@ TELEMETRY_ENABLED=false
 
 # --- Base de datos ---
 DATABASE_PROVIDER=postgresql
-DATABASE_CONNECTION_URI=${{Postgres.DATABASE_URL}}
-DATABASE_CONNECTION_CLIENT_NAME=evolution_prod
+# Red privada de Railway (sin costo de egress). Ajusta el nombre de la base si no es "railway".
+DATABASE_CONNECTION_URI=postgresql://${{Postgres.PGUSER}}:${{Postgres.PGPASSWORD}}@${{Postgres.RAILWAY_PRIVATE_DOMAIN}}:5432/evolution?schema=public
+# No cambiar en un despliegue existente: solo se cargan las instancias con este clientName.
+DATABASE_CONNECTION_CLIENT_NAME=evolution_exchange
 DATABASE_SAVE_DATA_INSTANCE=true
 DATABASE_SAVE_DATA_NEW_MESSAGE=false
 DATABASE_SAVE_MESSAGE_UPDATE=false
